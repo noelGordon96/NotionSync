@@ -35,7 +35,7 @@
 ;				friendly layers (NotionCom.ahk and NotionExcelSync.ahk), never
 ;				NotionAPI.ahk directly.
 
-; VERSION:		2.11.3.26
+; VERSION:		2.11.23.26
 ; AUTHOR:		Noel Gordon (noel.gordon@ceterapartners.com)
 ; SOURCE:		none
 
@@ -66,6 +66,11 @@
 ;   [Databases]                  every known database: Name=ID (edit by hand to
 ;   Employee Directory=2687...   rename or remove one; new ones are added from
 ;                                the last option in the database list)
+;   [Push]                       Push Column options
+;   HighlightPushedCells=true    fill each pushed cell green so a fully green
+;                                column means the push finished. Written set to
+;                                true the first time Push Column runs (highlight
+;                                is on by default); set it to false to turn it off.
 ;
 ; WORKFLOW
 ;   1. Pull Database (asks for the API key the first time). This is the only
@@ -81,7 +86,8 @@
 ;   The dialogs pick columns by their Excel header: choose one from the drop-down
 ;   (each shows its column letter, e.g. "Work Email  (col C)"). To target a column
 ;   that has no header yet, pick "Add new header..." at the bottom of the list --
-;   it asks for a name and a column (a letter like C or a number like 3), writes
+;   it asks for a name and a column (pre-filled with the next unused column; still
+;   a letter like C or a number like 3, and editable), writes
 ;   that header into row 1 of the sheet, and selects it.
 
 
@@ -389,6 +395,25 @@ NotionSync_clearApiKey() {
 }
 
 
+; Whether Push Column highlights each pushed cell green, from [Push]
+; HighlightPushedCells in the ini. Highlighting is ON by default: the first time
+; Push Column runs the key is absent, so it's written in as "true" and this run
+; highlights too -- the option then sits in the ini for the user to switch off.
+; Any later run honors whatever is there ("true"/"1"/"on"/"yes" = on, else off).
+; A failed write is ignored (the next push just tries again), like the other
+; settings writes here.
+NotionSync_highlightPushedCells() {
+	missing := "<<unset>>"
+	raw := IniRead(iniFile, "Push", "HighlightPushedCells", missing)
+	if (raw = missing) {
+		try IniWrite("true", iniFile, "Push", "HighlightPushedCells")
+		return true
+	}
+	raw := StrLower(Trim(raw))
+	return (raw = "true" || raw = "1" || raw = "on" || raw = "yes")
+}
+
+
 ; Read the known databases from the [Databases] section: an Array of { name, id }
 ; in file order (empty if there are none yet).
 NotionSync_loadDatabases() {
@@ -514,20 +539,22 @@ NotionSync_doAction(action) {
 		return
 	}
 
-	; Fail fast on an Excel problem, before touching the local copy.
+	; Fail fast on an Excel problem, before touching the local copy. This read is a
+	; connectivity check only; each action re-reads the live selection after its own
+	; dialog, so a sweep starts from wherever the row is by the time OK is pressed.
 	NotionSync_status("Looking for Excel...")
 	NotionExcelSync_setExcelWindow(winName)
-	selectedRow := NotionExcelSync_getSelectedRow()
+	NotionExcelSync_getSelectedRow()
 
 	if !NotionSync_useLocalCopy(db)
 		return
 
 	if (action = "pageId")
-		NotionSync_pullPageIds(selectedRow)
+		NotionSync_pullPageIds()
 	else if (action = "property")
-		NotionSync_pullProperty(selectedRow)
+		NotionSync_pullProperty()
 	else if (action = "push")
-		NotionSync_pushColumn(selectedRow)
+		NotionSync_pushColumn()
 }
 
 
@@ -608,10 +635,11 @@ NotionSync_useLocalCopy(db) {
 ; to a Notion page and write its ID), and PULL ALL (tick the box) -- write every
 ; page's ID straight down the ID column, no matching, optionally keeping only the
 ; pages whose chosen property contains a filter value.
-NotionSync_pullPageIds(selectedRow) {
+NotionSync_pullPageIds() {
 	answer := NotionSync_prompt("Pull Page ID",
-		"Matches sheet rows to Notion pages and writes each page's ID into a column. By default it matches the whole match column (row 2 down to the last value); tick 'Start at selected row' to begin at row " . selectedRow . " and process the number of rows you set. Rows with no match are left unchanged.`n`nTick 'Pull ALL pages (no matching)' to instead write every page's ID straight down the ID column -- optionally only the pages whose chosen property contains a filter value. That mode ignores the match column/property and, since it matches nothing, only runs when the ID column is empty below its header.",
+		"Matches sheet rows to Notion pages and writes each page's ID into a column. By default it matches the whole match column (row 2 down to the last value); tick 'Start at selected row' to begin at the selected row and process the number of rows you set. Rows with no match are left unchanged.`n`nTick 'Pull ALL pages (no matching)' to instead write every page's ID straight down the ID column -- optionally only the pages whose chosen property contains a filter value. That mode ignores the match column/property and, since it matches nothing, only runs when the ID column is empty below its header.`n`nWith Pull ALL on, also tick 'Pull all properties into columns' to write every Notion property beside each ID, one property per new column (headers added in row 1, in the next unused columns after the last existing header). If any property name already heads a column, nothing is written and the clashes are listed.",
 		[ { key: "pullAll", kind: "checkbox", label: "Pull ALL pages (no matching)", def: false },
+		  { key: "pullAllProps", kind: "checkbox", label: "Pull all properties into columns", def: false, inline: true, enabledWhen: { key: "pullAll", checked: true } },
 		  { key: "matchCol", kind: "header", label: "Excel header to match on", def: appState.matchCol, enabledWhen: { key: "pullAll", checked: false } },
 		  { key: "matchProp", kind: "property", label: "Notion property to match on", def: appState.matchProp, enabledWhen: { key: "pullAll", checked: false } },
 		  { key: "pageIdCol", kind: "header", label: "Header to put the page IDs in", def: appState.pageIdCol },
@@ -622,6 +650,9 @@ NotionSync_pullPageIds(selectedRow) {
 		NotionSync_checkPullPageId)
 	if !IsObject(answer)
 		return
+
+	; Re-read the live selection now the dialog's closed (it may have moved while open).
+	selectedRow := NotionExcelSync_getSelectedRow()
 
 	appState.pageIdCol := answer.texts["pageIdCol"]
 	if (answer.values["pullAll"]) {
@@ -673,6 +704,13 @@ NotionSync_checkPullPageId(v) {
 ; filtered ones) straight down the ID column. The bridge refuses (writing nothing)
 ; when that column already has data below its header, so it's never clobbered.
 NotionSync_pullAllPageIds(answer, range) {
+	; "Pull all properties into columns" ticked: a separate path that also writes a
+	; column per Notion property (with its own header-clash guard).
+	if (answer.values["pullAllProps"]) {
+		NotionSync_pullAllPageIdsWithProps(answer, range)
+		return
+	}
+
 	NotionSync_status("Reading page IDs from the local copy...")
 	r := NotionExcelSync_stampAllPageIds(answer.values["pageIdCol"], range.start, range.end, answer.values["filterProp"], answer.values["filterValue"])
 
@@ -698,10 +736,79 @@ NotionSync_pullAllPageIds(answer, range) {
 }
 
 
+; The "Pull ALL pages + all properties" path of Pull Page ID: alongside the page
+; IDs, write every Notion property into its own new column. Each property's header
+; goes into the next unused column after the last existing header (the same rule as
+; Add Header's default column), in the schema's order (alphabetical). Before writing
+; anything, every property name is checked against the sheet's existing headers --
+; if any already exists, nothing is written and the clashes are listed.
+NotionSync_pullAllPageIdsWithProps(answer, range) {
+	; Every property in the loaded database's schema (NotionCom returns it alphabetized).
+	propNames := []
+	for propName, propType in NotionCom_getSchema()
+		propNames.Push(propName)
+
+	; Each property is written as a NEW header, so stop before writing anything if the
+	; sheet already heads a column with that name. Also find the right-most header, so
+	; the new property columns can follow it.
+	lastHeaderCol := 0
+	existingHeader := Map()
+	existingHeader.CaseSense := false
+	for h in NotionSync_readHeaders() {
+		existingHeader[h.name] := true
+		if (h.col > lastHeaderCol)
+			lastHeaderCol := h.col
+	}
+	clashes := []
+	for propName in propNames
+		if existingHeader.Has(propName)
+			clashes.Push(propName)
+	if (clashes.Length) {
+		list := ""
+		for i, name in clashes
+			list .= (i > 1 ? ", " : "") . name
+		NotionSync_msg("Pull all properties writes each Notion property into a new column, but the sheet already has a header named:`n`n  " . list . "`n`nNothing was written. Rename or remove that header (or those headers), then try again.", "Notion Sync - Pull Page ID", "Icon!")
+		return
+	}
+
+	; Assign each property the next unused column after the last header, in order.
+	propCols := []
+	for i, propName in propNames
+		propCols.Push({ name: propName, col: lastHeaderCol + i })
+
+	NotionSync_status("Reading page IDs and properties from the local copy...")
+	r := NotionExcelSync_stampAllPageIdsAndProps(answer.values["pageIdCol"], propCols, range.start, range.end, answer.values["filterProp"], answer.values["filterValue"])
+
+	if (r.blocked) {
+		NotionSync_msg("Pull ALL writes page IDs straight down the '" . answer.texts["pageIdCol"] . "' column, so it only runs when that column is empty below its header. It already has data at row " . r.existingRow . ".`n`nClear that column (below the header) or pick an empty one, then try again.", "Notion Sync - Pull Page ID", "Icon!")
+		return
+	}
+
+	filtered := (Trim(answer.values["filterValue"]) != "")
+	if (r.total = 0) {
+		NotionSync_msg(filtered
+			? "No pages have '" . answer.texts["filterProp"] . "' containing '" . answer.values["filterValue"] . "', so nothing was written."
+			: "The local copy has no pages, so nothing was written.", "Notion Sync - Pull Page ID", "Icon!")
+		return
+	}
+
+	firstPropLetter := NotionSync_colLetter(propCols[1].col)
+	lastPropLetter := NotionSync_colLetter(propCols[propCols.Length].col)
+	summary := "Wrote " . r.written . " page ID(s) into '" . answer.texts["pageIdCol"] . "', rows " . r.firstRow . " to " . r.lastRow . "."
+		. "`n`nAlso wrote " . r.propCount . (r.propCount = 1 ? " property into column " : " properties into columns ")
+		. (r.propCount = 1 ? firstPropLetter : firstPropLetter . " to " . lastPropLetter) . " (headers added in row 1)."
+	if (filtered)
+		summary .= "`n`nFilter: pages whose '" . answer.texts["filterProp"] . "' contains '" . answer.values["filterValue"] . "'."
+	if (r.notWritten)
+		summary .= "`n`n" . r.notWritten . " more matched but weren't written (the row limit stopped them). Remove the limit, or raise 'Rows to process', to write the rest."
+	NotionSync_msg(summary, "Notion Sync - Pull Page ID", "Iconi")
+}
+
+
 ; "Pull Property": ask which property/columns, then copy it down the sheet.
-NotionSync_pullProperty(selectedRow) {
+NotionSync_pullProperty() {
 	answer := NotionSync_prompt("Pull Property",
-		"By default, reads the whole page-ID column (row 2 down to the last ID) and copies the chosen Notion property beside each. Tick 'Start at selected row' to instead begin at row " . selectedRow . " (the selected row) and process the number of rows you set. Rows with a blank page ID are left unchanged.",
+		"By default, reads the whole page-ID column (row 2 down to the last ID) and copies the chosen Notion property beside each. Tick 'Start at selected row' to instead begin at the selected row and process the number of rows you set. Rows with a blank page ID are left unchanged.",
 		[ { key: "pageIdCol", kind: "header", label: "Header holding the page IDs", def: appState.pageIdCol },
 		  { key: "pullProp", kind: "property", label: "Notion property to pull", def: appState.pullProp },
 		  { key: "writeCol", kind: "header", label: "Header to put the property in", def: appState.writeCol },
@@ -710,6 +817,9 @@ NotionSync_pullProperty(selectedRow) {
 		(v) => (v["writeCol"] = v["pageIdCol"]) ? "The destination column can't be the page ID column -- it would overwrite the page IDs." : "")
 	if !IsObject(answer)
 		return
+
+	; Re-read the live selection now the dialog's closed (it may have moved while open).
+	selectedRow := NotionExcelSync_getSelectedRow()
 
 	appState.pageIdCol := answer.texts["pageIdCol"]
 	appState.pullProp := answer.texts["pullProp"]
@@ -736,12 +846,12 @@ NotionSync_pullProperty(selectedRow) {
 
 ; "Push Column": ask which columns/property and options, then push a column UP
 ; to Notion down the sheet. Needs a live connection (checked in NotionSync_doAction).
-NotionSync_pushColumn(selectedRow) {
+NotionSync_pushColumn() {
 	; The Notion property types this can push to. Others are hidden from the list.
-	pushableTypes := ["title", "rich_text", "url", "email", "phone_number", "multi_select", "relation", "date"]
+	pushableTypes := ["title", "rich_text", "url", "email", "phone_number", "multi_select", "select", "status", "relation", "date"]
 
 	answer := NotionSync_prompt("Push Column",
-		"Pushes a column UP to Notion. By default it processes the whole page-ID column (row 2 down); tick 'Start at selected row' to begin at row " . selectedRow . " and limit to the rows you set. Blank source cells are skipped. 'Overwrite' lets Replace change a property that already has data; Append always adds without removing. 'Create missing pages' makes a new Notion page for any ID cell reading NEW_PAGE (writing the new ID back). The note under the property shows how to fill the source cell for the type you pick.",
+		"Pushes a column UP to Notion. By default it processes the whole page-ID column (row 2 down); tick 'Start at selected row' to begin at the selected row and limit to the rows you set. Blank source cells are skipped. 'Overwrite' lets Replace change a property that already has data; Append always adds without removing. 'Create missing pages' makes a new Notion page for any ID cell reading NEW_PAGE (writing the new ID back). The note under the property shows how to fill the source cell for the type you pick.",
 		[ { key: "idCol", kind: "header", label: "Header holding the page IDs", def: appState.pageIdCol },
 		  { key: "sourceCol", kind: "header", label: "Header to push from", def: appState.pushSourceCol },
 		  { key: "pushProp", kind: "property", label: "Notion property to push to", def: appState.pushProp, types: pushableTypes },
@@ -756,6 +866,9 @@ NotionSync_pushColumn(selectedRow) {
 	if !IsObject(answer)
 		return
 
+	; Re-read the live selection now the dialog's closed (it may have moved while open).
+	selectedRow := NotionExcelSync_getSelectedRow()
+
 	appState.pageIdCol := answer.texts["idCol"]
 	appState.pushSourceCol := answer.texts["sourceCol"]
 	appState.pushProp := answer.texts["pushProp"]
@@ -763,9 +876,23 @@ NotionSync_pushColumn(selectedRow) {
 
 	strategy := NotionSync_pushStrategy(answer.values["pushProp"], answer.values["mode"])
 
-	NotionSync_status("Pushing '" . answer.values["pushProp"] . "' to Notion...")
+	; Live feedback during the sweep. The status-bar counter always runs; green
+	; highlighting of each pushed cell is optional (NotionSync_highlightPushedCells,
+	; on by default). The counter is driven by a per-row callback the sweep calls;
+	; propName and statusHwnd are captured here so the closure doesn't reach for
+	; globals. UpdateWindow forces the status bar to repaint between rows -- the
+	; sweep blocks the message loop while it runs, so otherwise it wouldn't advance.
+	propName := answer.values["pushProp"]
+	statusHwnd := ui.status.Hwnd
+	onPushRow(done, total) {
+		NotionSync_status("Pushing '" . propName . "' to Notion...  " . done . " of " . total)
+		DllCall("UpdateWindow", "ptr", statusHwnd)
+	}
+	progress := { onRow: onPushRow, highlight: NotionSync_highlightPushedCells() }
+
+	NotionSync_status("Pushing '" . propName . "' to Notion...")
 	range := NotionSync_rowRange(answer, selectedRow)
-	r := NotionExcelSync_pushProperty(answer.values["idCol"], answer.values["sourceCol"], answer.values["pushProp"], strategy, answer.values["overwrite"], range.start, range.end, answer.values["createPages"])
+	r := NotionExcelSync_pushProperty(answer.values["idCol"], answer.values["sourceCol"], answer.values["pushProp"], strategy, answer.values["overwrite"], range.start, range.end, answer.values["createPages"], , progress)
 
 	if (r.lastRow < r.firstRow) {
 		NotionSync_msg("Nothing to do: no rows to process -- the first row to check (" . r.firstRow . ") is past the last row with a page ID (" . r.lastRow . ").", "Notion Sync - Push Column", "Icon!")
@@ -819,6 +946,10 @@ NotionSync_pushHelpText(propName) {
 			return "Multi-select: the source cell holds option names, separated by semicolons. Append adds to the options already set; Replace sets them."
 		case "title", "rich_text":
 			return "Text: the source cell is pushed as text. Append adds it after the existing text (existing; new); Replace overwrites it."
+		case "select":
+			return "Select: the source cell holds one option name. Single value, so Append isn't supported -- it always replaces."
+		case "status":
+			return "Status: the source cell holds one status name. Single value, so Append isn't supported -- it always replaces. Blank source cells are skipped, so a status is never cleared to blank."
 		case "date":
 			return "Date only: use Excel dates or YYYY-MM-DD text. Times, ranges, and other text formats are rejected. Choose Replace; Overwrite is required to change an existing date. Blank source cells are skipped."
 		case "url", "email", "phone_number":
@@ -865,7 +996,10 @@ NotionSync_rowRange(answer, selectedRow) {
 ;                          Notion types.
 ;               "choice"   a fixed pick-list; the field supplies an `options`
 ;                          Array of strings (def pre-selects one)
-;               "checkbox" a checkbox; def (true/false) sets its initial state
+;               "checkbox" a checkbox; def (true/false) sets its initial state.
+;                          Add `inline: true` to sit it on the same row as the
+;                          field above, to the right, with its label as the box's
+;                          own caption (no separate left label / extra row).
 ;               "number"   a small integer text box (blank allowed, reads as 0)
 ;               "help"     a full-width, read-only note (no left label); pair it
 ;                          with `watch` (another field's key) and `textFor` (a
@@ -919,9 +1053,14 @@ NotionSync_prompt(title, info, fields, check := "", ownerHwnd := 0) {
 	headerFieldKeys := []
 	headerPrev := Map()
 	for f in fields {
+		; An "inline" checkbox sits on the SAME row as the previous control, to its
+		; right, with its label as the box's own caption -- so it gets no left-hand
+		; label row of its own (and adds no vertical space).
+		isInlineCheckbox := (f.kind = "checkbox" && f.HasOwnProp("inline") && f.inline)
 		; A "help" field is a full-width note with no left label; every other kind
-		; gets the usual "label on the left, control on the right" row.
-		if (f.kind != "help")
+		; (bar an inline checkbox) gets the usual "label on the left, control on the
+		; right" row.
+		if (f.kind != "help" && !isInlineCheckbox)
 			dlg.Add("Text", "xm y+12 w200 h24 +0x200", f.label)
 		if (f.kind = "property") {
 			names := []
@@ -951,7 +1090,9 @@ NotionSync_prompt(title, info, fields, check := "", ownerHwnd := 0) {
 			if (ctl.Value = 0)
 				ctl.Choose(1)
 		} else if (f.kind = "checkbox") {
-			ctl := dlg.Add("CheckBox", "x+8 yp h24", "")
+			; Inline: to the right of the previous control, label on the box itself.
+			; Normal: a bare box to the right of this field's own left-hand label.
+			ctl := isInlineCheckbox ? dlg.Add("CheckBox", "x+40 yp h24", f.label) : dlg.Add("CheckBox", "x+8 yp h24", "")
 			ctl.Value := f.def ? 1 : 0
 		} else if (f.kind = "number") {
 			ctl := dlg.Add("Edit", "x+8 yp w80 Number", f.HasOwnProp("def") ? f.def : "")
@@ -1123,10 +1264,19 @@ NotionSync_prompt(title, info, fields, check := "", ownerHwnd := 0) {
 	; dialog so it's modal to it. Cancelling restores the previous selection.
 	addHeaderFlow(key) {
 		ctl := controls[key]
+		; Pre-fill the column with the next unused one -- the column just after the
+		; last (right-most) header in row 1, shown as a letter to match the "(col C)"
+		; pick-list labels. Gaps aren't filled (A, B, D -> E); no headers yet -> A. It
+		; stays editable, and the duplicate-column check below still applies. Focus
+		; opens on the name field (the first control), so this only saves typing.
+		lastHeaderCol := 0
+		for headerCol in headerCols
+			if (headerCol > lastHeaderCol)
+				lastHeaderCol := headerCol
 		answer := NotionSync_prompt("Add Header",
 			"Type a name for the new header and the column to put it in. It's written into row 1 of the Excel sheet and then selected here.",
 			[ { key: "name", kind: "text", label: "New header name", def: "" },
-			  { key: "col", kind: "column", label: "Column to put it in", def: "" } ],
+			  { key: "col", kind: "column", label: "Column to put it in", def: NotionSync_colLetter(lastHeaderCol + 1) } ],
 			checkNewHeader, dlg.Hwnd)
 		if !IsObject(answer) {
 			NotionSync_chooseIndex(ctl, headerPrev.Has(key) ? headerPrev[key] : 0)

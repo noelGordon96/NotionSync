@@ -11,7 +11,7 @@
 ;				layer. Match a sheet row to a Notion entry, then push/pull data
 ;				both ways.
 
-; VERSION:		2.10.29.26
+; VERSION:		2.11.23.26
 ; AUTHOR:		Noel Gordon (noel.gordon@ceterapartners.com)
 ; SOURCE:		none
 
@@ -370,6 +370,71 @@ NotionExcelSync_stampAllPageIds(excelIdCol, startRow := 0, endRow := 0, filterPr
 }
 
 
+; The "pull all pages WITH their properties" sweep: like NotionExcelSync_stampAllPageIds
+; (write every page's ID -- or only the filtered ones -- straight down <excelIdCol>,
+; refusing when that column isn't empty below its header), but ALSO write each
+; property in <propCols> into its own column, one per page, on the same rows as
+; the IDs. The property's name is written as the header in row 1 of its column.
+;
+; This file does no header lookups of its own, so the CALLER decides which columns
+; the properties go in and that their names don't clash with existing headers: each
+; <propCols> entry already carries the exact target column. Writing a caller-given
+; name string into a caller-given column is a plain cell write, not a lookup.
+;
+; excelIdCol  : sheet column NUMBER (1 = A, 2 = B, ...) to write the page IDs into.
+; propCols    : an Array of { name, col } -- <name> is the Notion property to read
+;               (and the header text written into row 1 of <col>), <col> the sheet
+;               column NUMBER that property's values go in. One column per property.
+; startRow    : (optional) first row to write. Default 0 = the selected row.
+; endRow      : (optional) last row that may be written. Default 0 = no limit. A
+;               positive endRow caps how many pages are written; the rest are
+;               reported in notWritten.
+; filterProp  : (optional) the Notion property tested by the "contains" filter.
+; filterValue : (optional) the substring that property must contain; blank (the
+;               default) means no filter -- every page is pulled.
+;
+; The database must already be in memory (NotionCom_pull / NotionCom_load).
+;
+; Returns the same shape as NotionExcelSync_stampAllPageIds plus <propCount>:
+;   { blocked, existingRow, firstRow, lastRow, total, written, notWritten, propCount }.
+; Nothing is written when blocked, or when there are no pages to write (so a run
+; that writes no IDs adds no property headers either).
+NotionExcelSync_stampAllPageIdsAndProps(excelIdCol, propCols, startRow := 0, endRow := 0, filterProp := "", filterValue := "") {
+	hasFilter := (Trim(filterValue . "") != "")
+	if (hasFilter)
+		_NotionExcelSync_requireProperty(filterProp)
+	ctx := _NotionExcelSync_ctx()
+	firstRow := (startRow > 0) ? startRow : ctx.row
+
+	; Same guard as the ID-only sweep: only run into an empty destination ID column.
+	existingRow := _NotionExcelSync_lastRow(ctx.sheet, excelIdCol)
+	if (existingRow >= 2)
+		return { blocked: true, existingRow: existingRow, firstRow: firstRow, lastRow: firstRow - 1, total: 0, written: 0, notWritten: 0, propCount: propCols.Length }
+
+	ids := hasFilter ? NotionCom_containsIds(filterProp, filterValue) : NotionCom_allIds()
+	total := ids.Length
+	writable := (endRow > 0) ? Max(0, Min(total, endRow - firstRow + 1)) : total
+
+	; Property headers go into row 1 once, just before the first value row -- so a run
+	; that writes no pages (empty database, filter matched none, or the row limit
+	; excluded everything) leaves the sheet untouched, matching the ID-only sweep.
+	if (writable > 0)
+		for pc in propCols
+			_NotionExcelSync_writeCell(ctx.sheet, 1, pc.col, pc.name)
+
+	loop writable {
+		row := firstRow + A_Index - 1
+		pageId := ids[A_Index]
+		_NotionExcelSync_writeCell(ctx.sheet, row, excelIdCol, pageId)
+		for pc in propCols
+			_NotionExcelSync_writeCell(ctx.sheet, row, pc.col, _NotionExcelSync_toCell(NotionCom_getProperty(pageId, pc.name)))
+	}
+
+	lastRow := (writable > 0) ? firstRow + writable - 1 : firstRow - 1
+	return { blocked: false, existingRow: 0, firstRow: firstRow, lastRow: lastRow, total: total, written: writable, notWritten: total - writable, propCount: propCols.Length }
+}
+
+
 ; Copy one Notion property down a column. For each row, reads a Notion page ID
 ; from <excelIdCol> (e.g. filled in by NotionExcelSync_stampPageIds), reads
 ; <notionPullProp> from that page, and writes it into <excelWriteCol>. A row
@@ -467,6 +532,17 @@ NotionExcelSync_pullProperty(excelIdCol, notionPullProp, excelWriteCol, startRow
 ; createPages    : (optional) true to act on <newIdToken> cells by creating pages.
 ; newIdToken     : (optional) the ID-cell sentinel meaning "create a new page"
 ;                  (default "NEW_PAGE", matched case-insensitively).
+; progress       : (optional) an object of live-feedback options, all optional:
+;                    .onRow     a callback invoked at the START of each row as
+;                               onRow(done, total) -- done is this row's 1-based
+;                               position in the sweep, total the rows in range --
+;                               so the caller can show a running counter.
+;                    .highlight true to fill each successfully pushed or created
+;                               source cell light green (so a fully green column
+;                               means every row pushed); false/omitted leaves cells
+;                               uncolored. The fill is cosmetic: a failure to color
+;                               a cell never fails the row.
+;                  "" (the default) means no counter and no highlighting.
 ;
 ; NOTE: writing needs a LIVE Notion connection (NotionCom_pull configures one;
 ; NotionCom_load alone does not). Blank-detection reads the in-memory copy.
@@ -474,7 +550,7 @@ NotionExcelSync_pullProperty(excelIdCol, notionPullProp, excelWriteCol, startRow
 ; Returns { firstRow, lastRow, pushed, created, blankId, blankSource,
 ; skippedFilled, newSkipped, failed, firstError } -- firstError is the message
 ; from the first failed row.
-NotionExcelSync_pushProperty(excelIdCol, excelSourceCol, notionPushProp, strategy, overwrite, startRow := 0, endRow := 0, createPages := false, newIdToken := "NEW_PAGE") {
+NotionExcelSync_pushProperty(excelIdCol, excelSourceCol, notionPushProp, strategy, overwrite, startRow := 0, endRow := 0, createPages := false, newIdToken := "NEW_PAGE", progress := "") {
 	_NotionExcelSync_requireProperty(notionPushProp)
     isDateProperty := (NotionCom_getSchema()[notionPushProp] = "date")
     if (isDateProperty && strategy != "replace")
@@ -483,9 +559,18 @@ NotionExcelSync_pushProperty(excelIdCol, excelSourceCol, notionPushProp, strateg
 	firstRow := (startRow > 0) ? startRow : ctx.row
 	lastRow := _NotionExcelSync_lastRowInRange(ctx.sheet, excelIdCol, endRow)
 
+	; Live-feedback options (see the header): a per-row progress callback and an
+	; optional light-green fill on each pushed/created source cell.
+	onRow := (IsObject(progress) && progress.HasOwnProp("onRow")) ? progress.onRow : ""
+	highlightPushed := (IsObject(progress) && progress.HasOwnProp("highlight")) ? progress.highlight : false
+	pushedCellColor := 0x90EE90   ; light green (Excel Interior.Color is 0x00BBGGRR)
+	total := lastRow - firstRow + 1
+
 	result := { firstRow: firstRow, lastRow: lastRow, pushed: 0, created: 0, blankId: 0, blankSource: 0, skippedFilled: 0, newSkipped: 0, failed: 0, firstError: "" }
-	loop (lastRow - firstRow + 1) {
+	loop total {
 		row := firstRow + A_Index - 1
+		if (onRow)
+			onRow(A_Index, total)
 		pageId := _NotionExcelSync_cellText(ctx.sheet.Cells(row, excelIdCol))
 		if (pageId = "") {
 			result.blankId++
@@ -514,6 +599,8 @@ NotionExcelSync_pushProperty(excelIdCol, excelSourceCol, notionPushProp, strateg
 				newId := _NotionExcelSync_createPageForPush(notionPushProp, sourceText)
 				_NotionExcelSync_writeCell(ctx.sheet, row, excelIdCol, newId)
 				result.created++
+				if (highlightPushed)
+					_NotionExcelSync_fillCell(ctx.sheet, row, excelSourceCol, pushedCellColor)
 			} else {
 				current := NotionCom_getProperty(pageId, notionPushProp)
 				isBlank := (current is Array) ? (current.Length = 0) : (Trim(current . "") = "")
@@ -535,6 +622,8 @@ NotionExcelSync_pushProperty(excelIdCol, excelSourceCol, notionPushProp, strateg
 
 				NotionCom_setProperty(pageId, notionPushProp, value)
 				result.pushed++
+				if (highlightPushed)
+					_NotionExcelSync_fillCell(ctx.sheet, row, excelSourceCol, pushedCellColor)
 			}
 		} catch as err {
 			result.failed++
@@ -667,6 +756,14 @@ _NotionExcelSync_writeCell(sheet, row, col, value) {
 	if (value is String && value != "" && (InStr("=+-@", SubStr(value, 1, 1)) || IsNumber(value)))
 		value := "'" . value
 	sheet.Cells(row, col).Value := value
+}
+
+
+; Internal: fill a cell's background a solid color, used to mark a cell a push
+; wrote. Purely cosmetic -- a failure here (a protected sheet, Excel busy) must
+; never turn a successful push into a failed row, so it's swallowed on purpose.
+_NotionExcelSync_fillCell(sheet, row, col, color) {
+	try sheet.Cells(row, col).Interior.Color := color
 }
 
 

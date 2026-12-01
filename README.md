@@ -15,11 +15,14 @@ Pick a Notion database from the list, point it at the Excel window to work on, t
   copy. This is the only button that talks to Notion when reading.
 - **Pull Page ID** — match sheet rows to Notion pages and write each page's ID into a column.
   Or tick **Pull ALL pages (no matching)** to write every page's ID (optionally filtered)
-  straight down an empty column — see [Pulling all pages](#pulling-all-pages-no-matching).
+  straight down an empty column, and optionally **Pull all properties into columns** to write
+  every Notion property beside each ID — see [Pulling all pages](#pulling-all-pages-no-matching).
 - **Pull Property** — copy one Notion property down a column, using the page IDs in the sheet.
 - **Push Column** — push one Excel column **up** to a Notion property (text, URL/email/phone,
-  multi-select, relation, date-only), with overwrite protection and a Replace/Append choice. This **writes
-  to Notion**, and can optionally create new pages.
+  single-select, status, multi-select, relation, date-only), with overwrite protection and a Replace/Append
+  choice. This **writes to Notion**, and can optionally create new pages. While it runs, the
+  status bar shows a live *done of total* counter and (by default) each pushed cell turns green —
+  see [Push progress and highlighting](#push-progress-and-highlighting).
 
 Pull Page ID and Pull Property only ever read from the **local copy** (click Pull Database to
 refresh it); the bottom status bar shows when that copy was last updated.
@@ -34,8 +37,18 @@ contains that value are written (leave the value blank to pull them all).
 
 Because nothing is matched to existing rows, this mode is meant for an **empty** column: if the
 ID column already holds data below its header it refuses to run and writes nothing, so a column
-of values is never clobbered. Clear the column (or pick an empty one) and try again. It writes
-page IDs only — use **Pull Property** afterwards to fill in other columns from those IDs.
+of values is never clobbered. Clear the column (or pick an empty one) and try again.
+
+By default it writes page IDs only — use **Pull Property** afterwards to fill in other columns
+from those IDs. To grab everything in one pass, also tick **Pull all properties into columns**
+(enabled only while Pull ALL is on): every property of the database is written beside each ID,
+one property per column. Each property's **header is added in row 1**, in the next unused columns
+after the last existing header (the same rule as *Add new header…*'s default column), with the
+columns in the schema's order (alphabetical by property name). Any **contains** filter still
+applies — only the matching pages (and their properties) are written. Because each property
+becomes a **new** header, if the sheet already heads a column with a property's name the pull
+stops before writing anything and lists the clashing names; rename or remove those headers and
+try again.
 
 ### Pushing dates (date-only)
 
@@ -54,6 +67,26 @@ the dialog requires Replace. New pages still require `NEW_PAGE` in the ID cell a
 missing pages** checked; their date is validated before creating the page and writing its ID
 back. Blank IDs are still skipped, and the push still ends at the last populated ID cell.
 This conversion applies to the GUI's column-push sweep, not the separate single-row helper.
+
+### Push progress and highlighting
+
+Push Column can take a while on a big column, so it reports progress as it goes. The main
+window's status bar shows a live **done of total** counter (e.g. `12 of 200`) while the push
+runs — it always does this, there is nothing to turn on.
+
+By default it also fills each cell **green** as that cell is pushed, so a fully green column is
+your sign the push finished. This is controlled by a setting in `NotionSync.ini`:
+
+```ini
+[Push]
+HighlightPushedCells=true
+```
+
+The first time you run Push Column the key is written in automatically set to `true` (highlight
+is on). Set it to `false` to turn highlighting off; the counter is unaffected either way. Only
+cells that are actually pushed or that create a new page are colored — skipped, unchanged, and
+failed rows are left alone — and re-running a push adds to the green without clearing earlier
+fills.
 
 ## Running it
 
