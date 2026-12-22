@@ -11,7 +11,7 @@
 ;				layer. Match a sheet row to a Notion entry, then push/pull data
 ;				both ways.
 
-; VERSION:		2.11.23.26
+; VERSION:		2.12.22.26
 ; AUTHOR:		Noel Gordon (noel.gordon@ceterapartners.com)
 ; SOURCE:		none
 
@@ -554,7 +554,7 @@ NotionExcelSync_pushProperty(excelIdCol, excelSourceCol, notionPushProp, strateg
 	_NotionExcelSync_requireProperty(notionPushProp)
     isDateProperty := (NotionCom_getSchema()[notionPushProp] = "date")
     if (isDateProperty && strategy != "replace")
-        throw Error("Date properties support Replace only; Append is not supported.", -1)
+        throw Error("Date properties support Set/Replace only; Append is not supported.", -1)
 	ctx := _NotionExcelSync_ctx()
 	firstRow := (startRow > 0) ? startRow : ctx.row
 	lastRow := _NotionExcelSync_lastRowInRange(ctx.sheet, excelIdCol, endRow)

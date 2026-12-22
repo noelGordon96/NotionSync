@@ -19,7 +19,7 @@ Pick a Notion database from the list, point it at the Excel window to work on, t
   every Notion property beside each ID — see [Pulling all pages](#pulling-all-pages-no-matching).
 - **Pull Property** — copy one Notion property down a column, using the page IDs in the sheet.
 - **Push Column** — push one Excel column **up** to a Notion property (text, URL/email/phone,
-  single-select, status, multi-select, relation, date-only), with overwrite protection and a Replace/Append
+  single-select, status, multi-select, relation, date-only), with overwrite protection and a Set/Replace / Append
   choice. This **writes to Notion**, and can optionally create new pages. While it runs, the
   status bar shows a live *done of total* counter and (by default) each pushed cell turns green —
   see [Push progress and highlighting](#push-progress-and-highlighting).
@@ -52,7 +52,7 @@ try again.
 
 ### Pushing dates (date-only)
 
-Choose a Notion **date** property in Push Column and select **Replace**. Use normal Excel
+Choose a Notion **date** property in Push Column and select **Set/Replace**. Use normal Excel
 calendar dates (including date formulas) or text in exactly `YYYY-MM-DD` format. Numeric
 cells are interpreted as Excel date serials using the workbook's 1900 or 1904 date system.
 Text such as `10/23/2026` must first be converted to an Excel date or ISO text; the app does
@@ -63,7 +63,7 @@ A midnight Excel date has no fractional day and is accepted; the output never co
 Blank source cells are skipped and never clear an existing Notion date. Existing dates stay
 unchanged unless **Overwrite existing data** is checked. Overwriting replaces the entire
 Notion date value, including any previous time or range end, with one date. Dates do not support **Append**;
-the dialog requires Replace. New pages still require `NEW_PAGE` in the ID cell and **Create
+the dialog requires Set/Replace. New pages still require `NEW_PAGE` in the ID cell and **Create
 missing pages** checked; their date is validated before creating the page and writing its ID
 back. Blank IDs are still skipped, and the push still ends at the last populated ID cell.
 This conversion applies to the GUI's column-push sweep, not the separate single-row helper.

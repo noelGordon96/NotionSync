@@ -19,7 +19,7 @@
 ;				  Push Column   - push one Excel column UP to a Notion property (text,
 ;				                  URL/email/phone, or multi-select), using the page
 ;				                  IDs in the sheet. Has overwrite protection and a
-;				                  replace/append choice. This DOES write to Notion.
+;				                  Set/Replace / Append choice. This DOES write to Notion.
 ;				Pull Page ID and Pull Property only ever READ from the local
 ;				copy, never from Notion directly -- click Pull Database
 ;				whenever you want the local copy refreshed. The bottom of the
@@ -35,7 +35,7 @@
 ;				friendly layers (NotionCom.ahk and NotionExcelSync.ahk), never
 ;				NotionAPI.ahk directly.
 
-; VERSION:		2.11.23.26
+; VERSION:		2.12.22.26
 ; AUTHOR:		Noel Gordon (noel.gordon@ceterapartners.com)
 ; SOURCE:		none
 
@@ -145,7 +145,7 @@ cascadeOffsetY := 30
 ; the rest  : the last other answers given in the dialogs, offered again next
 ;             time (this session only -- only the settings in the ini are
 ;             saved to disk)
-appState := { busy: false, databases: [], dbIndex: 0, loadedKey: "", connected: false, pageIdCol: "", matchCol: "", matchProp: "", filterProp: "", filterValue: "", pullProp: "", writeCol: "", pushSourceCol: "", pushProp: "", pushMode: "Replace" }
+appState := { busy: false, databases: [], dbIndex: 0, loadedKey: "", connected: false, pageIdCol: "", matchCol: "", matchProp: "", filterProp: "", filterValue: "", pullProp: "", writeCol: "", pushSourceCol: "", pushProp: "", pushMode: "Set/Replace" }
 
 ; The main window's controls, filled in by NotionSync_showMainWindow().
 ui := {}
@@ -851,18 +851,18 @@ NotionSync_pushColumn() {
 	pushableTypes := ["title", "rich_text", "url", "email", "phone_number", "multi_select", "select", "status", "relation", "date"]
 
 	answer := NotionSync_prompt("Push Column",
-		"Pushes a column UP to Notion. By default it processes the whole page-ID column (row 2 down); tick 'Start at selected row' to begin at the selected row and limit to the rows you set. Blank source cells are skipped. 'Overwrite' lets Replace change a property that already has data; Append always adds without removing. 'Create missing pages' makes a new Notion page for any ID cell reading NEW_PAGE (writing the new ID back). The note under the property shows how to fill the source cell for the type you pick.",
+		"Pushes a column UP to Notion. By default it processes the whole page-ID column (row 2 down); tick 'Start at selected row' to begin at the selected row and limit to the rows you set. Blank source cells are skipped. 'Overwrite' lets Set/Replace change a property that already has data; Append always adds without removing. 'Create missing pages' makes a new Notion page for any ID cell reading NEW_PAGE (writing the new ID back). The note under the property shows how to fill the source cell for the type you pick.",
 		[ { key: "idCol", kind: "header", label: "Header holding the page IDs", def: appState.pageIdCol },
 		  { key: "sourceCol", kind: "header", label: "Header to push from", def: appState.pushSourceCol },
 		  { key: "pushProp", kind: "property", label: "Notion property to push to", def: appState.pushProp, types: pushableTypes },
 		  { key: "help", kind: "help", watch: "pushProp", textFor: NotionSync_pushHelpText },
-		  { key: "mode", kind: "choice", label: "When writing", def: appState.pushMode, options: ["Replace", "Append"] },
-		  { key: "overwrite", kind: "checkbox", label: "Overwrite existing data", def: false, enabledWhen: { key: "mode", equals: "Replace" } },
+		  { key: "mode", kind: "choice", label: "When writing", def: appState.pushMode, options: ["Set/Replace", "Append"] },
+		  { key: "overwrite", kind: "checkbox", label: "Overwrite existing data", def: false, enabledWhen: { key: "mode", equals: "Set/Replace" } },
 		  { key: "createPages", kind: "checkbox", label: "Create missing pages", def: false },
 		  { key: "startAtSelected", kind: "checkbox", label: "Start at selected row", def: false },
 		  { key: "rowCount", kind: "number", label: "Rows to process", def: "", enabledWhen: { key: "startAtSelected", checked: true } } ],
 		(v) => (v["sourceCol"] = v["idCol"]) ? "The source column can't be the same as the page ID column."
-			: (NotionCom_getSchema()[v["pushProp"]] = "date" && v["mode"] = "Append") ? "Date properties support Replace only. Choose Replace; use Overwrite if the existing date should change." : "")
+			: (NotionCom_getSchema()[v["pushProp"]] = "date" && v["mode"] = "Append") ? "Date properties support Set/Replace only. Choose Set/Replace; use Overwrite if the existing date should change." : "")
 	if !IsObject(answer)
 		return
 
@@ -914,7 +914,7 @@ NotionSync_pushColumn() {
 }
 
 
-; Map the target property's Notion type and the chosen Replace/Append mode to the
+; Map the target property's Notion type and the chosen Set/Replace or Append mode to the
 ; push sweep's strategy. Append only applies to text (append) and multi_select
 ; (union of options); the single-line string types (url/email/phone) always
 ; replace, since appending to them would just make malformed values.
@@ -935,23 +935,23 @@ NotionSync_pushStrategy(propName, mode) {
 
 ; The help text under the target-property dropdown in the Push Column dialog,
 ; keyed off the selected property's Notion type -- explains how to fill the
-; source cell (and how Append/Replace behave) for that type. "" for no selection.
+; source cell (and how Append and Set/Replace behave) for that type. "" for no selection.
 NotionSync_pushHelpText(propName) {
 	schema := NotionCom_getSchema()
 	type := schema.Has(propName) ? schema[propName] : ""
 	switch type {
 		case "relation":
-			return "Relation: the source cell holds Notion page IDs, separated by commas (spaces are trimmed). Append adds to the pages already related; Replace sets them."
+			return "Relation: the source cell holds Notion page IDs, separated by commas (spaces are trimmed). Append adds to the pages already related; Set/Replace replaces them."
 		case "multi_select":
-			return "Multi-select: the source cell holds option names, separated by semicolons. Append adds to the options already set; Replace sets them."
+			return "Multi-select: the source cell holds option names, separated by semicolons. Append adds to the options already set; Set/Replace replaces them."
 		case "title", "rich_text":
-			return "Text: the source cell is pushed as text. Append adds it after the existing text (existing; new); Replace overwrites it."
+			return "Text: the source cell is pushed as text. Append adds it after the existing text (existing; new); Set/Replace overwrites it."
 		case "select":
 			return "Select: the source cell holds one option name. Single value, so Append isn't supported -- it always replaces."
 		case "status":
 			return "Status: the source cell holds one status name. Single value, so Append isn't supported -- it always replaces. Blank source cells are skipped, so a status is never cleared to blank."
 		case "date":
-			return "Date only: use Excel dates or YYYY-MM-DD text. Times, ranges, and other text formats are rejected. Choose Replace; Overwrite is required to change an existing date. Blank source cells are skipped."
+			return "Date only: use Excel dates or YYYY-MM-DD text. Times, ranges, and other text formats are rejected. Choose Set/Replace; Overwrite is required to change an existing date. Blank source cells are skipped."
 		case "url", "email", "phone_number":
 			return "Single value: the source cell is pushed as-is. Append isn't supported for this type, so it always replaces."
 		default:
@@ -1109,7 +1109,7 @@ NotionSync_prompt(title, info, fields, check := "", ownerHwnd := 0) {
 
 	; Wire up any "enabled only when another field's value/checked state holds"
 	; links (a field greys out unless its condition is met -- e.g. Overwrite only
-	; while Replace is chosen, the row count only while "start at selected row" is
+	; while Set/Replace is chosen, the row count only while "start at selected row" is
 	; ticked).
 	for f in fields {
 		if (f.HasOwnProp("enabledWhen") && controls.Has(f.enabledWhen.key))

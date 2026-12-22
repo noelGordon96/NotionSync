@@ -11,7 +11,7 @@
 ;				(the friendly verb layer built on top of this one) instead of
 ;				calling NotionAPI_* directly.
 
-; VERSION:		3.9.24.26
+; VERSION:		2.12.22.26
 ; AUTHOR:		Noel Gordon (noel.gordon@ceterapartners.com)
 ; SOURCE:		none
 
@@ -716,6 +716,16 @@ _NotionAPI_propObjectValue(p) {
 			if (rt = "date")
 				return _NotionAPI_propObjectValue(Map("type", "date", "date", r.Has("date") ? r["date"] : ""))
 			return (rt != "" && r.Has(rt)) ? _NotionAPI_orBlank(r[rt]) : ""
+
+		case "unique_id":
+			; Notion's auto-incrementing ID. Return it as plain text: "PREFIX-123",
+			; or just the number when the property has no prefix (null parses to "").
+			v := p["unique_id"]
+			if !(v is Map)
+				return ""
+			num := v.Has("number") ? v["number"] : ""
+			prefix := v.Has("prefix") ? v["prefix"] : ""
+			return (prefix != "") ? prefix . "-" . num : num
 
 		default:
 			return (propType != "" && p.Has(propType)) ? p[propType] : ""
